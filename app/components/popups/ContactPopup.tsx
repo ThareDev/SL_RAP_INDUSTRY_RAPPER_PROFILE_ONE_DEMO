@@ -9,17 +9,53 @@ interface ContactPopupProps {
 
 type FormState = "idle" | "loading" | "success" | "error";
 
+// ── reCAPTCHA v3 (invisible) ──────────────────────────────────────────────────
+declare global {
+  interface Window {
+    grecaptcha?: {
+      ready: (cb: () => void) => void;
+      execute: (siteKey: string, opts: { action: string }) => Promise<string>;
+    };
+  }
+}
+
+const RECAPTCHA_SITE_KEY = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY;
+
+function getCaptchaToken(): Promise<string> {
+  return new Promise((resolve, reject) => {
+    // No site key set (local development only): the API skips verification too.
+    if (!RECAPTCHA_SITE_KEY) return resolve("dev-bypass-token");
+
+    const g = window.grecaptcha;
+    if (!g) return reject(new Error("reCAPTCHA not loaded"));
+
+    g.ready(() => {
+      g.execute(RECAPTCHA_SITE_KEY, { action: "contact" }).then(resolve).catch(reject);
+    });
+  });
+}
+
+const EMPTY_FORM = { name: "", email: "", mobile: "", description: "", website: "" };
+
 export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
   const [formState, setFormState] = useState<FormState>("idle");
   const [errorMsg, setErrorMsg] = useState("");
   const overlayRef = useRef<HTMLDivElement>(null);
 
-  const [form, setForm] = useState({
-    name: "",
-    email: "",
-    mobile: "",
-    description: "",
-  });
+  // `website` is a honeypot: hidden from people, bots tend to fill it in.
+  const [form, setForm] = useState(EMPTY_FORM);
+
+  // Load the reCAPTCHA script only when the popup is opened
+  useEffect(() => {
+    if (!isOpen || !RECAPTCHA_SITE_KEY) return;
+    if (document.getElementById("recaptcha-script")) return;
+
+    const script = document.createElement("script");
+    script.id = "recaptcha-script";
+    script.src = `https://www.google.com/recaptcha/api.js?render=${RECAPTCHA_SITE_KEY}`;
+    script.async = true;
+    document.head.appendChild(script);
+  }, [isOpen]);
 
   // Lock body scroll when open
   useEffect(() => {
@@ -29,7 +65,7 @@ export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
       document.body.style.overflow = "";
       // Reset form when closed
       setTimeout(() => {
-        setForm({ name: "", email: "", mobile: "", description: "" });
+        setForm(EMPTY_FORM);
         setFormState("idle");
         setErrorMsg("");
       }, 300);
@@ -60,10 +96,19 @@ export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
 
   const handleSubmit = async (e: React.MouseEvent) => {
     e.preventDefault();
+    if (formState === "loading") return; // prevent double submits
 
-    const { name, email, mobile, description } = form;
+    const name = form.name.trim();
+    const email = form.email.trim();
+    const mobile = form.mobile.trim();
+    const description = form.description.trim();
+
     if (!name || !email || !mobile || !description) {
       setErrorMsg("Please fill in all fields.");
+      return;
+    }
+    if (description.length < 10) {
+      setErrorMsg("Please write a slightly longer message (at least 10 characters).");
       return;
     }
 
@@ -71,13 +116,22 @@ export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
     setFormState("loading");
 
     try {
+      const captchaToken = await getCaptchaToken();
+
       const res = await fetch("/api/contact", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify({
+          name,
+          email,
+          mobile,
+          description,
+          website: form.website, // honeypot (stays empty for real users)
+          captchaToken,
+        }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (res.ok) {
         setFormState("success");
@@ -140,22 +194,8 @@ export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
               fill="none"
               className="group-hover:rotate-90 transition-transform duration-200"
             >
-              <line
-                x1="1"
-                y1="1"
-                x2="13"
-                y2="13"
-                stroke="currentColor"
-                strokeWidth="1.5"
-              />
-              <line
-                x1="13"
-                y1="1"
-                x2="1"
-                y2="13"
-                stroke="currentColor"
-                strokeWidth="1.5"
-              />
+              <line x1="1" y1="1" x2="13" y2="13" stroke="currentColor" strokeWidth="1.5" />
+              <line x1="13" y1="1" x2="1" y2="13" stroke="currentColor" strokeWidth="1.5" />
             </svg>
           </button>
 
@@ -175,11 +215,7 @@ export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
                     className="text-crimson"
                     style={{ color: "#dc143c" }}
                   >
-                    <polyline
-                      points="20 6 9 17 4 12"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                    />
+                    <polyline points="20 6 9 17 4 12" stroke="currentColor" strokeWidth="1.5" />
                   </svg>
                 </div>
                 <div
@@ -240,6 +276,30 @@ export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
 
                 {/* Fields */}
                 <div className="space-y-4">
+                  {/* Honeypot: invisible to people, bots fill it in */}
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      position: "absolute",
+                      left: "-9999px",
+                      width: 1,
+                      height: 1,
+                      overflow: "hidden",
+                    }}
+                  >
+                    <label>
+                      Website
+                      <input
+                        type="text"
+                        name="website"
+                        value={form.website}
+                        onChange={handleChange}
+                        tabIndex={-1}
+                        autoComplete="off"
+                      />
+                    </label>
+                  </div>
+
                   {/* Name + Mobile row */}
                   <div className="grid grid-cols-2 gap-4">
                     <div>
@@ -252,6 +312,8 @@ export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
                         value={form.name}
                         onChange={handleChange}
                         placeholder="Your name"
+                        maxLength={80}
+                        autoComplete="name"
                         className="w-full bg-white/[0.03] border border-white/10 text-white text-sm px-4 py-3 outline-none placeholder:text-gray-700 focus:border-white/20 transition-colors"
                         style={{ fontFamily: "'Barlow', sans-serif" }}
                         disabled={formState === "loading"}
@@ -267,6 +329,8 @@ export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
                         value={form.mobile}
                         onChange={handleChange}
                         placeholder="+94 XX XXX XXXX"
+                        maxLength={20}
+                        autoComplete="tel"
                         className="w-full bg-white/[0.03] border border-white/10 text-white text-sm px-4 py-3 outline-none placeholder:text-gray-700 focus:border-white/20 transition-colors"
                         style={{ fontFamily: "'Barlow', sans-serif" }}
                         disabled={formState === "loading"}
@@ -285,6 +349,8 @@ export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
                       value={form.email}
                       onChange={handleChange}
                       placeholder="your@email.com"
+                      maxLength={254}
+                      autoComplete="email"
                       className="w-full bg-white/[0.03] border border-white/10 text-white text-sm px-4 py-3 outline-none placeholder:text-gray-700 focus:border-white/20 transition-colors"
                       style={{ fontFamily: "'Barlow', sans-serif" }}
                       disabled={formState === "loading"}
@@ -302,6 +368,7 @@ export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
                       onChange={handleChange}
                       placeholder="Tell us about your inquiry — booking, features, press, brand deals..."
                       rows={4}
+                      maxLength={2000}
                       className="w-full bg-white/[0.03] border border-white/10 text-white text-sm px-4 py-3 outline-none placeholder:text-gray-700 focus:border-white/20 transition-colors resize-none"
                       style={{ fontFamily: "'Barlow', sans-serif" }}
                       disabled={formState === "loading"}
@@ -314,6 +381,7 @@ export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
                   <p
                     className="mt-3 text-xs tracking-wide"
                     style={{ color: "#dc143c", fontFamily: "'Barlow', sans-serif" }}
+                    role="alert"
                   >
                     {errorMsg}
                   </p>
@@ -363,6 +431,30 @@ export default function ContactPopup({ isOpen, onClose }: ContactPopupProps) {
 
                 <p className="mt-4 text-center font-mono text-[10px] tracking-[0.2em] uppercase text-gray-700">
                   We typically respond within 24–48 hours
+                </p>
+
+                {/* Required notice when using reCAPTCHA; also covers privacy basics */}
+                <p className="mt-3 text-center text-[10px] leading-relaxed text-gray-700">
+                  Your details are used only to reply to your inquiry. Protected by reCAPTCHA;
+                  the Google{" "}
+                  <a
+                    href="https://policies.google.com/privacy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline hover:text-gray-500"
+                  >
+                    Privacy Policy
+                  </a>{" "}
+                  and{" "}
+                  <a
+                    href="https://policies.google.com/terms"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline hover:text-gray-500"
+                  >
+                    Terms of Service
+                  </a>{" "}
+                  apply.
                 </p>
               </>
             )}
