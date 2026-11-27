@@ -249,7 +249,7 @@ export async function POST(req: NextRequest) {
         html: artistHtml({ name, email, mobile, description }),
       }),
       transporter.sendMail({
-        from: `"Lil Rome Praba" <${GMAIL_USER}>`,
+        from: { name: "Lil Rome Praba", address: CONTACT_TO },
         to: email,
         subject: "We got your message — Lil Rome Praba",
         html: senderHtml(name),
